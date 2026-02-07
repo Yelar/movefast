@@ -1,4 +1,4 @@
-import { FrameInsight, QATurn } from "@/lib/mission-types";
+import { QATurn } from "@/lib/mission-types";
 
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1/chat/completions";
 const OPENROUTER_MODEL =

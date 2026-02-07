@@ -252,7 +252,7 @@ export default function SupervisorPage() {
             <p className="mt-2 text-xs text-slate-500">Pick a mission from the list to review telemetry and final report.</p>
           ) : !report ? (
             <div className="mt-2 space-y-2 text-xs text-slate-600">
-              <p>No final report yet. Worker must press "Finish Session" in worker view.</p>
+              <p>No final report yet. Worker must press &quot;Finish Session&quot; in worker view.</p>
               <p>
                 Live telemetry: frames {selectedMission.frame_insights.length}, Q&A {selectedMission.qa_history.length}.
               </p>

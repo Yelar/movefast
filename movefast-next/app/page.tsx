@@ -7,28 +7,27 @@ import { listMissionsLocal } from "@/lib/mission-client-storage";
 import { MissionSession } from "@/lib/mission-types";
 
 export default function HomePage() {
-  const [isHydrated, setIsHydrated] = useState(false);
-  const [missions, setMissions] = useState<MissionSession[]>([]);
+  const [missions, setMissions] = useState<MissionSession[] | null>(null);
 
   useEffect(() => {
-    setIsHydrated(true);
-
     const sync = () => {
       setMissions(listMissionsLocal().slice(0, 8));
     };
 
-    sync();
+    const timeoutId = window.setTimeout(sync, 0);
     window.addEventListener("missions:changed", sync);
     window.addEventListener("storage", sync);
 
     return () => {
+      window.clearTimeout(timeoutId);
       window.removeEventListener("missions:changed", sync);
       window.removeEventListener("storage", sync);
     };
   }, []);
 
   const activeMissions = useMemo(
-    () => missions.filter((mission) => mission.session_state !== "FINISHED").length,
+    () =>
+      (missions ?? []).filter((mission) => mission.session_state !== "FINISHED").length,
     [missions],
   );
 
@@ -71,11 +70,11 @@ export default function HomePage() {
         <div className="grid gap-3 sm:grid-cols-3">
           <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs">
             <p className="text-slate-500">Saved missions</p>
-            <p className="text-xl font-bold text-slate-900">{isHydrated ? missions.length : "-"}</p>
+            <p className="text-xl font-bold text-slate-900">{missions ? missions.length : "-"}</p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs">
             <p className="text-slate-500">Active missions</p>
-            <p className="text-xl font-bold text-slate-900">{isHydrated ? activeMissions : "-"}</p>
+            <p className="text-xl font-bold text-slate-900">{missions ? activeMissions : "-"}</p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs">
             <p className="text-slate-500">Realtime frame interval</p>
@@ -85,7 +84,7 @@ export default function HomePage() {
 
         <section className="rounded-2xl border border-slate-200 bg-white p-4">
           <h2 className="text-sm font-semibold text-slate-800">Recent Missions</h2>
-          {!isHydrated ? (
+          {!missions ? (
             <p className="mt-2 text-xs text-slate-500">Loading local missions...</p>
           ) : missions.length === 0 ? (
             <p className="mt-2 text-xs text-slate-500">No missions yet. Start from Supervisor Control.</p>
