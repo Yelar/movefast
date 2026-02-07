@@ -1,34 +1,28 @@
 # AGENTS.md
 
-## Project
-- Name: Field Guidance Agent MVP
+## Project mode
+- This repo runs a hackathon MVP focused on prompt-driven worker walkthroughs.
 - App root: `movefast-next/`
-- Runtime: Next.js App Router + TypeScript
 
-## Mission
-Build and iterate quickly on a safe, demo-ready field-assistance MVP for mobile and web.
+## Current product direction
+- Supervisor creates a mission by prompt.
+- Worker camera runs realtime annotations.
+- AI generates step-by-step instructions from mission + annotations + transcript.
+- STT and TTS are routed through Uplift endpoints.
+- Localization is handled through Lingo adapter.
 
-## Core Rules
-- Keep privacy-first behavior: no raw video persistence.
-- Preserve guardrails in guidance logic.
-- Do not add high-risk operational instructions.
-- Keep API outputs JSON-stable and strict.
+## Engineering priorities
+- Keep demo flow stable and visual-first.
+- Keep latency low for step refresh loop.
+- Maintain clear on-screen annotations.
+- Avoid risky guidance and keep safety wording explicit.
 
-## Mandatory Guardrails
-- Block progression when `asset_confidence < 0.65`.
-- Block progression when required PPE appears missing (`confidence >= 0.6`).
-- Escalate to supervisor when risk flags include `unknown_equipment` or `electrical_hazard`.
-- Electrical workflow stays visual-only.
+## Integrations
+- `UPLIFT_API_KEY` required for STT/TTS routes.
+- `LINGO_API_KEY` required for translation route.
+- `GROQ_API_KEY` optional for better AI generation (fallback exists).
 
-## Architecture Notes
-- `app/api/*` route handlers provide backend contract.
-- `lib/types.ts` is the source of truth for model contracts.
-- `lib/sop-templates.ts` defines bilingual SOP content.
-- `lib/mock-vision.ts` powers deterministic demo mode.
-- `lib/voice-adapter.ts` exposes voice I/O adapter with browser fallback.
-- Local persistence uses `localStorage`; server uses in-memory Map only.
-
-## Dev Commands
+## Commands
 ```bash
 cd movefast-next
 npm install
@@ -37,11 +31,8 @@ npm run lint
 npm run build
 ```
 
-## Demo Quick Path
-1. Home: choose language + scenario, create session.
-2. Worker: capture still frame, analyze, follow guided steps, capture evidence.
-3. Supervisor: load session and generate completion report.
-
-## Commit Style
-- Commit small and often.
-- Prefix examples: `feat:`, `fix:`, `docs:`.
+## Demo path
+1. `/supervisor` -> create mission.
+2. `/worker` -> start camera + walkthrough.
+3. Record voice, get STT, continue guidance.
+4. Finalize mission and play spoken summary.
