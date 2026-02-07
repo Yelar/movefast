@@ -142,7 +142,8 @@ export async function upliftSpeechToText(input: {
     "/v1/speech/transcribe",
   ];
 
-  const languages = Array.from(new Set([input.language, "en", "ur"]).values());
+  // Uplift STT currently guarantees `ur`; keep it first to avoid avoidable 400s.
+  const languages = Array.from(new Set(["ur", input.language, "en"]).values());
   const extension = parseAudioExtension(input.audioFile.name, input.audioFile.type);
   const fileName = `worker_audio.${extension}`;
 
