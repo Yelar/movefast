@@ -1,15 +1,31 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 
-import { listMissionsLocal } from "@/lib/mission-client-storage";
+import {
+  getMissionStorageSnapshot,
+  subscribeMissionStorage,
+} from "@/lib/mission-client-storage";
 import { MissionSession } from "@/lib/mission-types";
 
 export default function HomePage() {
-  const [missions] = useState<MissionSession[]>(() =>
-    typeof window === "undefined" ? [] : listMissionsLocal().slice(0, 5),
+  const missionSnapshot = useSyncExternalStore(
+    subscribeMissionStorage,
+    getMissionStorageSnapshot,
+    () => "{}",
   );
+
+  const missions = useMemo<MissionSession[]>(() => {
+    try {
+      const parsed = JSON.parse(missionSnapshot) as Record<string, MissionSession>;
+      return Object.values(parsed)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .slice(0, 5);
+    } catch {
+      return [];
+    }
+  }, [missionSnapshot]);
 
   return (
     <main className="mx-auto min-h-screen w-full max-w-4xl px-4 py-8 sm:px-6">

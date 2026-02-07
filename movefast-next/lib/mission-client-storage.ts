@@ -4,6 +4,7 @@ import { MissionSession } from "@/lib/mission-types";
 
 const MISSIONS_KEY = "realtime_missions";
 const ACTIVE_MISSION_KEY = "active_mission_id";
+const MISSIONS_CHANGED_EVENT = "missions:changed";
 
 function readAll(): Record<string, MissionSession> {
   if (typeof window === "undefined") return {};
@@ -26,6 +27,7 @@ export function saveMissionLocal(mission: MissionSession) {
   all[mission.mission_id] = mission;
   writeAll(all);
   localStorage.setItem(ACTIVE_MISSION_KEY, mission.mission_id);
+  window.dispatchEvent(new Event(MISSIONS_CHANGED_EVENT));
 }
 
 export function getMissionLocal(missionId: string): MissionSession | null {
@@ -40,4 +42,26 @@ export function getActiveMissionId(): string | null {
 
 export function listMissionsLocal(): MissionSession[] {
   return Object.values(readAll()).sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export function getMissionStorageSnapshot(): string {
+  if (typeof window === "undefined") return "{}";
+  return localStorage.getItem(MISSIONS_KEY) ?? "{}";
+}
+
+export function subscribeMissionStorage(callback: () => void) {
+  if (typeof window === "undefined") return () => {};
+
+  const onStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === MISSIONS_KEY) callback();
+  };
+  const onLocalChange = () => callback();
+
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(MISSIONS_CHANGED_EVENT, onLocalChange);
+
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(MISSIONS_CHANGED_EVENT, onLocalChange);
+  };
 }
