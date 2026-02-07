@@ -1,0 +1,91 @@
+import { NextResponse } from "next/server";
+
+import { generateWalkthroughWithGroq } from "@/lib/integrations/groq";
+import { translateText } from "@/lib/integrations/lingo";
+import { getMission, upsertMission } from "@/lib/mission-storage";
+import { AnnotationBox, WalkthroughStepResponse } from "@/lib/mission-types";
+import { makeId, nowIso } from "@/lib/utils";
+
+function summarizeAnnotations(boxes: AnnotationBox[]): string {
+  if (!boxes.length) return "No highlighted regions in current frame.";
+
+  const top = [...boxes]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3)
+    .map((b, idx) => `#${idx + 1} ${b.label} score=${b.score.toFixed(1)} conf=${b.confidence.toFixed(2)}`)
+    .join("; ");
+
+  return `${boxes.length} regions highlighted. ${top}`;
+}
+
+export async function POST(req: Request) {
+  const body = (await req.json().catch(() => ({}))) as Partial<{
+    mission_id: string;
+    transcript: string;
+    annotations: AnnotationBox[];
+    keyframe?: string;
+  }>;
+
+  if (!body.mission_id) {
+    return NextResponse.json({ error: "mission_id is required" }, { status: 400 });
+  }
+
+  const mission = getMission(body.mission_id);
+  if (!mission) {
+    return NextResponse.json({ error: "Mission not found" }, { status: 404 });
+  }
+
+  const annotations = body.annotations ?? [];
+  const annotationSummary = summarizeAnnotations(annotations);
+  const previousInstruction = mission.turns[mission.turns.length - 1]?.instruction;
+
+  const groq = await generateWalkthroughWithGroq({
+    supervisorPrompt: mission.supervisor_prompt,
+    transcript: body.transcript ?? "",
+    annotationSummary,
+    previousInstruction,
+  });
+
+  const instruction = await translateText({
+    text: groq.output.instruction_en,
+    targetLanguage: mission.language,
+  });
+  const safetyNote = await translateText({
+    text: groq.output.safety_note_en,
+    targetLanguage: mission.language,
+  });
+
+  const translatedFocusTargets = await Promise.all(
+    groq.output.focus_targets.map((target) =>
+      translateText({ text: target, targetLanguage: mission.language }),
+    ),
+  );
+
+  const response: WalkthroughStepResponse = {
+    instruction,
+    safety_note: safetyNote,
+    focus_targets: translatedFocusTargets,
+    language: mission.language,
+    model: groq.model,
+  };
+
+  mission.turns.push({
+    turn_id: makeId("turn"),
+    ts: nowIso(),
+    instruction,
+    safety_note: safetyNote,
+    focus_targets: translatedFocusTargets,
+    transcript: body.transcript,
+    annotation_count: annotations.length,
+  });
+
+  mission.annotation_history.push(...annotations);
+  if (body.keyframe) {
+    mission.keyframes.push(body.keyframe);
+    mission.keyframes = mission.keyframes.slice(-20);
+  }
+
+  upsertMission(mission);
+
+  return NextResponse.json({ step: response, mission_id: mission.mission_id });
+}

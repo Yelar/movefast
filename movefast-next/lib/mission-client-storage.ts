@@ -1,0 +1,43 @@
+"use client";
+
+import { MissionSession } from "@/lib/mission-types";
+
+const MISSIONS_KEY = "realtime_missions";
+const ACTIVE_MISSION_KEY = "active_mission_id";
+
+function readAll(): Record<string, MissionSession> {
+  if (typeof window === "undefined") return {};
+  const raw = localStorage.getItem(MISSIONS_KEY);
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw) as Record<string, MissionSession>;
+  } catch {
+    return {};
+  }
+}
+
+function writeAll(data: Record<string, MissionSession>) {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(MISSIONS_KEY, JSON.stringify(data));
+}
+
+export function saveMissionLocal(mission: MissionSession) {
+  const all = readAll();
+  all[mission.mission_id] = mission;
+  writeAll(all);
+  localStorage.setItem(ACTIVE_MISSION_KEY, mission.mission_id);
+}
+
+export function getMissionLocal(missionId: string): MissionSession | null {
+  const all = readAll();
+  return all[missionId] ?? null;
+}
+
+export function getActiveMissionId(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem(ACTIVE_MISSION_KEY);
+}
+
+export function listMissionsLocal(): MissionSession[] {
+  return Object.values(readAll()).sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
