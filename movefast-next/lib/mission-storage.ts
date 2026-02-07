@@ -24,6 +24,18 @@ const store: MissionStore =
 
 globalThis.__MISSION_STORE__ = store;
 
+function normalizeMission(mission: MissionSession): MissionSession {
+  return {
+    ...mission,
+    session_state: mission.session_state ?? "CREATED",
+    turns: mission.turns ?? [],
+    frame_insights: mission.frame_insights ?? [],
+    qa_history: mission.qa_history ?? [],
+    annotation_history: mission.annotation_history ?? [],
+    keyframes: mission.keyframes ?? [],
+  };
+}
+
 function loadStoreFromDisk() {
   if (store.loaded) return;
   store.loaded = true;
@@ -34,7 +46,7 @@ function loadStoreFromDisk() {
     if (!raw.trim()) return;
     const parsed = JSON.parse(raw) as Record<string, MissionSession>;
     for (const mission of Object.values(parsed)) {
-      store.missions.set(mission.mission_id, mission);
+      store.missions.set(mission.mission_id, normalizeMission(mission));
     }
   } catch {
     // ignore and continue with in-memory empty store
@@ -68,7 +80,10 @@ export function createMission(input: {
     worker_id: input.worker_id ?? "WORKER-001",
     created_at: ts,
     updated_at: ts,
+    session_state: "CREATED",
     turns: [],
+    frame_insights: [],
+    qa_history: [],
     annotation_history: [],
     keyframes: [],
   };
@@ -79,13 +94,17 @@ export function createMission(input: {
 
 export function getMission(missionId: string): MissionSession | null {
   loadStoreFromDisk();
-  return store.missions.get(missionId) ?? null;
+  const mission = store.missions.get(missionId);
+  return mission ? normalizeMission(mission) : null;
 }
 
 export function upsertMission(mission: MissionSession): MissionSession {
   loadStoreFromDisk();
-  mission.updated_at = nowIso();
-  store.missions.set(mission.mission_id, mission);
+  const normalized = normalizeMission({
+    ...mission,
+    updated_at: nowIso(),
+  });
+  store.missions.set(mission.mission_id, normalized);
   persistStoreToDisk();
-  return mission;
+  return normalized;
 }
