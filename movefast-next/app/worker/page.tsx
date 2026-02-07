@@ -16,6 +16,27 @@ import {
 } from "@/lib/mission-types";
 import { isRtlLanguage, tr } from "@/lib/multilang";
 
+function cameraFailureMessage(error: unknown): string {
+  if (!(error instanceof Error)) return "Camera start failed.";
+  const name = (error as Error & { name?: string }).name ?? "Error";
+  if (name === "NotAllowedError") {
+    return "Camera permission denied. Allow camera access in browser settings and retry.";
+  }
+  if (name === "NotFoundError") {
+    return "No camera device found on this phone.";
+  }
+  if (name === "NotReadableError") {
+    return "Camera is busy in another app. Close other camera apps and retry.";
+  }
+  if (name === "OverconstrainedError") {
+    return "Requested camera mode is unsupported. Retrying with fallback mode.";
+  }
+  if (name === "SecurityError") {
+    return "Camera requires HTTPS on mobile. Open this app over HTTPS.";
+  }
+  return `${name}: ${error.message}`;
+}
+
 export default function WorkerPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
@@ -49,6 +70,7 @@ export default function WorkerPage() {
   const [isRecording, setIsRecording] = useState(false);
   const [busyStep, setBusyStep] = useState(false);
   const [status, setStatus] = useState("");
+  const [cameraHint, setCameraHint] = useState("");
   const [latestKeyframe, setLatestKeyframe] = useState<string>("");
   const [finalSummary, setFinalSummary] = useState("");
   const [autoSpeak, setAutoSpeak] = useState(true);
@@ -89,20 +111,70 @@ export default function WorkerPage() {
   }
 
   async function startCamera() {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
-        audio: false,
-      });
+    if (
+      typeof window !== "undefined" &&
+      !window.isSecureContext &&
+      window.location.hostname !== "localhost"
+    ) {
+      setStatus("Camera blocked on insecure origin.");
+      setCameraHint(
+        "Use HTTPS when opening this app from your phone. Camera APIs are blocked on plain HTTP.",
+      );
+      return;
+    }
 
-      if (!videoRef.current) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setStatus("Camera API unavailable on this browser.");
+      setCameraHint("Update to a modern mobile browser (Safari/Chrome latest).");
+      return;
+    }
+
+    stopCameraStream();
+
+    const constraints: MediaStreamConstraints[] = [
+      { video: { facingMode: { exact: "environment" } }, audio: false },
+      { video: { facingMode: { ideal: "environment" } }, audio: false },
+      { video: true, audio: false },
+    ];
+
+    try {
+      let stream: MediaStream | null = null;
+      let lastError: unknown = null;
+
+      for (const constraint of constraints) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraint);
+          break;
+        } catch (error) {
+          lastError = error;
+          continue;
+        }
+      }
+
+      if (!stream) throw lastError ?? new Error("Unable to initialize camera stream");
+
+      const video = videoRef.current;
+      if (!video) return;
+
       streamRef.current = stream;
-      videoRef.current.srcObject = stream;
-      await videoRef.current.play();
+      video.srcObject = stream;
+      video.muted = true;
+      video.autoplay = true;
+      video.playsInline = true;
+      video.setAttribute("playsinline", "true");
+      video.setAttribute("webkit-playsinline", "true");
+
+      await video.play();
       setIsCameraReady(true);
+      setCameraHint("");
       setStatus("Camera started.");
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Camera start failed");
+      setStatus(cameraFailureMessage(error));
+      if (!cameraHint) {
+        setCameraHint(
+          "If this is your phone: grant camera permission and make sure the app URL is HTTPS.",
+        );
+      }
     }
   }
 
@@ -436,6 +508,12 @@ export default function WorkerPage() {
             <p className="font-semibold text-emerald-900">Final Mission Summary</p>
             <p className="mt-1 text-emerald-800">{finalSummary}</p>
           </section>
+        ) : null}
+
+        {cameraHint ? (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            {cameraHint}
+          </p>
         ) : null}
 
         <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">Status: {status || "idle"}</p>
