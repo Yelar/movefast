@@ -6,12 +6,27 @@ const MISSIONS_KEY = "realtime_missions";
 const ACTIVE_MISSION_KEY = "active_mission_id";
 const MISSIONS_CHANGED_EVENT = "missions:changed";
 
+function normalizeMission(mission: MissionSession): MissionSession {
+  return {
+    ...mission,
+    session_state: mission.session_state ?? "CREATED",
+    turns: mission.turns ?? [],
+    frame_insights: mission.frame_insights ?? [],
+    qa_history: mission.qa_history ?? [],
+    annotation_history: mission.annotation_history ?? [],
+    keyframes: mission.keyframes ?? [],
+  };
+}
+
 function readAll(): Record<string, MissionSession> {
   if (typeof window === "undefined") return {};
   const raw = localStorage.getItem(MISSIONS_KEY);
   if (!raw) return {};
   try {
-    return JSON.parse(raw) as Record<string, MissionSession>;
+    const parsed = JSON.parse(raw) as Record<string, MissionSession>;
+    return Object.fromEntries(
+      Object.entries(parsed).map(([id, mission]) => [id, normalizeMission(mission)]),
+    );
   } catch {
     return {};
   }
@@ -24,7 +39,7 @@ function writeAll(data: Record<string, MissionSession>) {
 
 export function saveMissionLocal(mission: MissionSession) {
   const all = readAll();
-  all[mission.mission_id] = mission;
+  all[mission.mission_id] = normalizeMission(mission);
   writeAll(all);
   localStorage.setItem(ACTIVE_MISSION_KEY, mission.mission_id);
   window.dispatchEvent(new Event(MISSIONS_CHANGED_EVENT));
