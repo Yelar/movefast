@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 
+import { ASSET_TYPES } from "@/lib/constants";
 import { applyGuidance } from "@/lib/guidance";
 import { selectSopByAssetType } from "@/lib/sop-templates";
 import { getSession, sanitizeSessionForServer, upsertSession } from "@/lib/server-store";
-import { GuidanceUserAction, VisionAnalysis } from "@/lib/types";
+import { AssetType, GuidanceUserAction, VisionAnalysis } from "@/lib/types";
 import { makeId, nowIso } from "@/lib/utils";
 
 export async function POST(req: Request) {
@@ -26,7 +27,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Session not found" }, { status: 404 });
   }
 
-  const assetType = body.latest_analysis.asset_type || session.asset_type;
+  const assetTypeCandidate = body.latest_analysis.asset_type || session.asset_type;
+  const assetType: AssetType = ASSET_TYPES.includes(assetTypeCandidate as AssetType)
+    ? (assetTypeCandidate as AssetType)
+    : "unknown";
   const sop = selectSopByAssetType(assetType);
   const sessionWithSop = {
     ...session,

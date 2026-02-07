@@ -6,7 +6,6 @@ type ServerStore = {
 };
 
 declare global {
-  // eslint-disable-next-line no-var
   var __FIELD_GUIDANCE_STORE__: ServerStore | undefined;
 }
 

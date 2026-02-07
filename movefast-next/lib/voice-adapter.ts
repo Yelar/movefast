@@ -2,10 +2,26 @@
 
 import { Language } from "@/lib/types";
 
+type SpeechRecognitionResultLike = {
+  results?: ArrayLike<ArrayLike<{ transcript?: string }>>;
+};
+
+interface SpeechRecognitionLike {
+  lang: string;
+  maxAlternatives: number;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionResultLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
 declare global {
   interface Window {
-    webkitSpeechRecognition?: new () => SpeechRecognition;
-    SpeechRecognition?: new () => SpeechRecognition;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+    SpeechRecognition?: SpeechRecognitionCtor;
   }
 }
 

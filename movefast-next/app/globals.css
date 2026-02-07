@@ -1,26 +1,43 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --bg-0: #f6fbff;
+  --bg-1: #e8f4ff;
+  --ink-0: #0f172a;
+  --ink-1: #334155;
+  --brand: #0f766e;
+  --brand-2: #1d4ed8;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-ui);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html,
+body {
+  min-height: 100%;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  color: var(--ink-0);
+  font-family: var(--font-ui), sans-serif;
+  background-image:
+    radial-gradient(circle at 10% 10%, rgba(15, 118, 110, 0.15), transparent 35%),
+    radial-gradient(circle at 90% 90%, rgba(29, 78, 216, 0.12), transparent 30%),
+    linear-gradient(160deg, var(--bg-0), var(--bg-1));
+}
+
+.bg-app {
+  background-image:
+    radial-gradient(circle at 10% 10%, rgba(15, 118, 110, 0.15), transparent 35%),
+    radial-gradient(circle at 90% 90%, rgba(29, 78, 216, 0.12), transparent 30%),
+    linear-gradient(160deg, var(--bg-0), var(--bg-1));
+}
+
+.font-ar {
+  font-family: var(--font-ar), sans-serif;
+}
+
+.card {
+  @apply rounded-2xl border border-slate-200/70 bg-white/85 shadow-sm backdrop-blur;
 }
