@@ -3,7 +3,11 @@ import { NextResponse } from "next/server";
 import { generateWalkthroughWithGroq } from "@/lib/integrations/groq";
 import { translateText } from "@/lib/integrations/lingo";
 import { getMission, upsertMission } from "@/lib/mission-storage";
-import { AnnotationBox, WalkthroughStepResponse } from "@/lib/mission-types";
+import {
+  AnnotationBox,
+  MissionSession,
+  WalkthroughStepResponse,
+} from "@/lib/mission-types";
 import { makeId, nowIso } from "@/lib/utils";
 
 function summarizeAnnotations(boxes: AnnotationBox[]): string {
@@ -29,15 +33,36 @@ export async function POST(req: Request) {
     transcript: string;
     annotations: AnnotationBox[];
     keyframe?: string;
+    mission_seed?: Partial<MissionSession>;
   }>;
 
   if (!body.mission_id) {
     return NextResponse.json({ error: "mission_id is required" }, { status: 400 });
   }
 
-  const mission = getMission(body.mission_id);
+  let mission = getMission(body.mission_id);
+  if (!mission && body.mission_seed?.mission_id === body.mission_id) {
+    mission = upsertMission({
+      mission_id: body.mission_seed.mission_id,
+      supervisor_prompt:
+        body.mission_seed.supervisor_prompt ??
+        "Perform mission with safe visual inspection.",
+      language: body.mission_seed.language ?? "en",
+      site_id: body.mission_seed.site_id ?? "SITE-001",
+      worker_id: body.mission_seed.worker_id ?? "WORKER-001",
+      created_at: body.mission_seed.created_at ?? nowIso(),
+      updated_at: nowIso(),
+      turns: body.mission_seed.turns ?? [],
+      annotation_history: body.mission_seed.annotation_history ?? [],
+      keyframes: body.mission_seed.keyframes ?? [],
+      final_summary: body.mission_seed.final_summary,
+    });
+  }
   if (!mission) {
-    return NextResponse.json({ error: "Mission not found" }, { status: 404 });
+    return NextResponse.json(
+      { error: "Mission not found. Recreate mission from supervisor page." },
+      { status: 404 },
+    );
   }
 
   const annotations = body.annotations ?? [];

@@ -34,7 +34,9 @@ UPLIFT_API_KEY=...
 GROQ_API_KEY=...
 # Optional
 GROQ_MODEL=openai/gpt-oss-20b
-UPLIFT_BASE_URL=https://api.upliftaiapi.com
+UPLIFT_BASE_URL=https://api.upliftai.org
+# Optional (for LAN dev warning cleanup)
+NEXT_ALLOWED_DEV_ORIGINS=10.200.98.71
 ```
 
 ## Run
@@ -45,6 +47,12 @@ npm run dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000).
+
+For phone camera testing (HTTPS required by mobile browsers):
+
+```bash
+npm run dev:https
+```
 
 ## Main flow
 1. Go to `/supervisor`.
@@ -66,8 +74,9 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ## Important notes
 - Realtime CV annotations are browser-side and deterministic (no external CV model required).
-- Mission data is stored in localStorage (client) and in-memory map (server).
+- Mission data is stored in localStorage (client) and persisted to `.data/mission-store.json` on server.
 - For production, replace in-memory storage with durable storage and add auth.
+- Uplift STT endpoint capability can vary by language; app uses best-effort language normalization.
 
 ## QA
 ```bash

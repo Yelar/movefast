@@ -18,7 +18,15 @@ export async function POST(req: Request) {
       language,
     });
 
-    return NextResponse.json({ transcript, language, provider: "uplift" });
+    return NextResponse.json({
+      transcript,
+      language,
+      provider: "uplift",
+      note:
+        language === "ur"
+          ? undefined
+          : "Uplift STT endpoint is currently normalized to supported language mode.",
+    });
   } catch (error) {
     return NextResponse.json(
       {

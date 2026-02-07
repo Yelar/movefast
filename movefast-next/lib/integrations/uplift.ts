@@ -1,6 +1,6 @@
 import { WorkerLanguage } from "@/lib/mission-types";
 
-const UPLIFT_BASE_URL = process.env.UPLIFT_BASE_URL ?? "https://api.upliftaiapi.com";
+const UPLIFT_BASE_URL = process.env.UPLIFT_BASE_URL ?? "https://api.upliftai.org";
 
 const VOICE_BY_LANG: Record<WorkerLanguage, string> = {
   en: "v_8eelc901",
@@ -14,6 +14,12 @@ function getUpliftKey() {
   const key = process.env.UPLIFT_API_KEY;
   if (!key) throw new Error("UPLIFT_API_KEY is missing");
   return key;
+}
+
+function normalizeSttLanguage(): "ur" {
+  // Uplift STT endpoint currently accepts `ur` in this API surface.
+  // Use the supported value for reliability in demo mode.
+  return "ur";
 }
 
 export async function upliftTextToSpeech(input: {
@@ -31,11 +37,8 @@ export async function upliftTextToSpeech(input: {
     },
     body: JSON.stringify({
       text: input.text,
-      voice,
-      quality: "high",
-      outputFormat: "mp3",
-      sampleRate: 24000,
-      speed: 1,
+      voiceId: voice,
+      outputFormat: "MP3_22050_128",
     }),
   });
 
@@ -55,8 +58,9 @@ export async function upliftSpeechToText(input: {
 }) {
   const apiKey = getUpliftKey();
   const form = new FormData();
-  form.append("audio", input.audioFile, "worker_audio.webm");
-  form.append("language", input.language);
+  form.append("file", input.audioFile, "worker_audio.webm");
+  form.append("language", normalizeSttLanguage());
+  form.append("model", "scribe-mini");
 
   const response = await fetch(`${UPLIFT_BASE_URL}/v1/transcribe/speech-to-text`, {
     method: "POST",
@@ -71,6 +75,10 @@ export async function upliftSpeechToText(input: {
     throw new Error(`Uplift STT failed (${response.status}): ${message}`);
   }
 
-  const payload = (await response.json()) as { text?: string; transcript?: string };
-  return payload.text ?? payload.transcript ?? "";
+  const payload = (await response.json()) as {
+    text?: string;
+    transcript?: string;
+    data?: { text?: string };
+  };
+  return payload.text ?? payload.transcript ?? payload.data?.text ?? "";
 }

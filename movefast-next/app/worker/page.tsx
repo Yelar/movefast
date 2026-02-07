@@ -243,6 +243,19 @@ export default function WorkerPage() {
     }
   }
 
+  function missionSeedPayload() {
+    if (!mission) return undefined;
+    return {
+      mission_id: mission.mission_id,
+      supervisor_prompt: mission.supervisor_prompt,
+      language: mission.language,
+      site_id: mission.site_id,
+      worker_id: mission.worker_id,
+      created_at: mission.created_at,
+      updated_at: mission.updated_at,
+    };
+  }
+
   async function playTts(text: string, force = false) {
     if (!force && text === lastSpokenTextRef.current) return;
     lastSpokenTextRef.current = text;
@@ -296,6 +309,7 @@ export default function WorkerPage() {
           transcript: latestTranscript,
           annotations,
           keyframe: latestKeyframe,
+          mission_seed: missionSeedPayload(),
         }),
       });
 
@@ -426,7 +440,10 @@ export default function WorkerPage() {
     const res = await fetch("/api/walkthrough/finalize", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mission_id: mission.mission_id }),
+      body: JSON.stringify({
+        mission_id: mission.mission_id,
+        mission_seed: missionSeedPayload(),
+      }),
     });
 
     const payload = (await res.json()) as {
@@ -444,6 +461,10 @@ export default function WorkerPage() {
     setFinalSummary(payload.summary);
     saveMissionLocal(payload.mission);
     await playTts(payload.summary, true);
+  }
+
+  async function playVoiceCheck() {
+    await playTts("Uplift voice is connected and ready.", true);
   }
 
   function loadMissionFromManualId() {
@@ -574,6 +595,14 @@ export default function WorkerPage() {
                 {tr("finalize", lang)}
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={playVoiceCheck}
+              className="w-full rounded-lg bg-violet-600 px-3 py-2 text-sm font-semibold text-white"
+            >
+              Test Uplift Voice
+            </button>
 
             <label className="flex items-center gap-2 text-xs text-slate-700">
               <input type="checkbox" checked={autoSpeak} onChange={(e) => setAutoSpeak(e.target.checked)} />
