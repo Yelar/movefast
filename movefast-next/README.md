@@ -7,7 +7,7 @@ Prompt-driven field guidance app built with Next.js for mobile + web.
 - Worker opens camera and gets realtime walkthrough instructions.
 - Browser CV highlights salient regions and overlays annotation boxes live on screen.
 - Annotation metadata + mission context + transcript are sent to AI step generator.
-- AI walkthrough uses Groq GPT-OSS when `GROQ_API_KEY` is available (rule fallback otherwise).
+- AI walkthrough uses OpenRouter with `qwen/qwen-2.5-vl-7b-instruct` as the primary brain.
 - Speech flow uses Uplift endpoints:
   - STT: worker voice recording -> `/api/uplift/stt`
   - TTS: generated guidance/summary -> `/api/uplift/tts`
@@ -30,10 +30,8 @@ Create `.env` in `movefast-next/`:
 ```bash
 LINGO_API_KEY=...
 UPLIFT_API_KEY=...
-# Optional but recommended for AI generation quality
-GROQ_API_KEY=...
-# Optional
-GROQ_MODEL=openai/gpt-oss-20b
+OPENROUTER_API_KEY=...
+OPENROUTER_MODEL=qwen/qwen-2.5-vl-7b-instruct
 UPLIFT_BASE_URL=https://api.upliftai.org
 # Optional (for LAN dev warning cleanup)
 NEXT_ALLOWED_DEV_ORIGINS=10.200.98.71
@@ -58,9 +56,9 @@ npm run dev:https
 1. Go to `/supervisor`.
 2. Enter mission prompt + language.
 3. Create mission and open `/worker`.
-4. Start camera and start walkthrough.
+4. Start camera and start walkthrough (initial AI guidance once).
 5. Observe live CV boxes + AI instruction updates.
-6. Record voice (Uplift STT).
+6. Use `Mic ON`/`Mic OFF` to ask a question, then AI answers via Uplift voice.
 7. Finalize mission -> localized summary spoken via Uplift TTS.
 
 ## Key routes
@@ -77,6 +75,7 @@ npm run dev:https
 - Mission data is stored in localStorage (client) and persisted to `.data/mission-store.json` on server.
 - For production, replace in-memory storage with durable storage and add auth.
 - Uplift STT endpoint capability can vary by language; app uses best-effort language normalization.
+- Worker guidance no longer auto-refreshes every 5 seconds; it responds to startup and worker interaction.
 
 ## QA
 ```bash

@@ -43,7 +43,6 @@ export default function WorkerPage() {
   const analysisRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const loopRef = useRef<number | null>(null);
-  const stepLoopRef = useRef<number | null>(null);
   const frameCounterRef = useRef(0);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -62,6 +61,7 @@ export default function WorkerPage() {
   const [isCameraReady, setIsCameraReady] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [micEnabled, setMicEnabled] = useState(false);
   const [busyStep, setBusyStep] = useState(false);
   const [status, setStatus] = useState("");
   const [cameraHint, setCameraHint] = useState("");
@@ -296,17 +296,18 @@ export default function WorkerPage() {
     await audio.play().catch(() => undefined);
   }
 
-  async function requestStep() {
+  async function requestStep(transcriptOverride?: string) {
     if (!mission || busyStep) return;
     setBusyStep(true);
 
     try {
+      const effectiveTranscript = transcriptOverride ?? latestTranscript;
       const res = await fetch("/api/walkthrough/step", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mission_id: mission.mission_id,
-          transcript: latestTranscript,
+          transcript: effectiveTranscript,
           annotations,
           keyframe: latestKeyframe,
           mission_seed: missionSeedPayload(),
@@ -338,13 +339,11 @@ export default function WorkerPage() {
   function startWalkthrough() {
     if (!isCameraReady || !mission) return;
     if (loopRef.current) window.clearInterval(loopRef.current);
-    if (stepLoopRef.current) window.clearInterval(stepLoopRef.current);
 
     runCvTick();
     requestStep();
 
     loopRef.current = window.setInterval(runCvTick, 350);
-    stepLoopRef.current = window.setInterval(requestStep, 5000);
 
     setIsRunning(true);
     setStatus("Walkthrough started.");
@@ -355,14 +354,10 @@ export default function WorkerPage() {
       window.clearInterval(loopRef.current);
       loopRef.current = null;
     }
-    if (stepLoopRef.current) {
-      window.clearInterval(stepLoopRef.current);
-      stepLoopRef.current = null;
-    }
     setIsRunning(false);
   }
 
-  async function toggleRecording() {
+  async function toggleMic() {
     if (!isRecording) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
@@ -414,6 +409,7 @@ export default function WorkerPage() {
             setLatestTranscript(payload.transcript);
             setTranscripts((prev) => [payload.transcript as string, ...prev].slice(0, 6));
             setStatus("Voice transcribed with Uplift.");
+            await requestStep(payload.transcript);
           } else {
             setStatus(payload.error ?? "STT failed");
           }
@@ -423,7 +419,8 @@ export default function WorkerPage() {
 
         recorder.start();
         setIsRecording(true);
-        setStatus("Recording voice...");
+        setMicEnabled(true);
+        setStatus("Microphone ON. Ask your question, then tap Mic OFF.");
       } catch (error) {
         setStatus(error instanceof Error ? error.message : "Unable to start recording");
       }
@@ -432,6 +429,8 @@ export default function WorkerPage() {
 
     mediaRecorderRef.current?.stop();
     setIsRecording(false);
+    setMicEnabled(false);
+    setStatus("Microphone OFF. Processing question...");
   }
 
   async function finalizeMission() {
@@ -465,6 +464,10 @@ export default function WorkerPage() {
 
   async function playVoiceCheck() {
     await playTts("Uplift voice is connected and ready.", true);
+  }
+
+  async function askNow() {
+    await requestStep(latestTranscript);
   }
 
   function loadMissionFromManualId() {
@@ -580,12 +583,12 @@ export default function WorkerPage() {
             <div className="grid grid-cols-2 gap-2 text-sm">
               <button
                 type="button"
-                onClick={toggleRecording}
+                onClick={toggleMic}
                 className={`rounded-lg px-3 py-2 font-semibold text-white ${
                   isRecording ? "bg-rose-600" : "bg-teal-600"
                 }`}
               >
-                {isRecording ? "Stop Recording" : tr("transcribe", lang)}
+                {isRecording ? "Mic OFF" : "Mic ON"}
               </button>
               <button
                 type="button"
@@ -595,6 +598,15 @@ export default function WorkerPage() {
                 {tr("finalize", lang)}
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={askNow}
+              disabled={busyStep}
+              className="w-full rounded-lg bg-slate-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-60"
+            >
+              Ask AI Now
+            </button>
 
             <button
               type="button"
@@ -645,6 +657,7 @@ export default function WorkerPage() {
             <p className="mt-1 text-slate-700">Detected regions: {annotations.length}</p>
             <p className="text-slate-700">Camera ready: {isCameraReady ? "yes" : "no"}</p>
             <p className="text-slate-700">Walkthrough active: {isRunning ? "yes" : "no"}</p>
+            <p className="text-slate-700">Mic mode: {micEnabled ? "on" : "off"}</p>
           </section>
         </div>
 

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { generateWalkthroughWithGroq } from "@/lib/integrations/groq";
+import { generateWalkthroughWithOpenRouter } from "@/lib/integrations/openrouter";
 import { translateText } from "@/lib/integrations/lingo";
 import { getMission, upsertMission } from "@/lib/mission-storage";
 import {
@@ -15,7 +15,7 @@ function summarizeAnnotations(boxes: AnnotationBox[]): string {
 
   const top = [...boxes]
     .sort((a, b) => b.score - a.score)
-    .slice(0, 3)
+    .slice(0, 4)
     .map((b, idx) => {
       const [x, y, w, h] = b.bbox;
       const cx = x + w / 2;
@@ -69,24 +69,29 @@ export async function POST(req: Request) {
   const annotationSummary = summarizeAnnotations(annotations);
   const previousInstruction = mission.turns[mission.turns.length - 1]?.instruction;
 
-  const groq = await generateWalkthroughWithGroq({
+  const openrouter = await generateWalkthroughWithOpenRouter({
     supervisorPrompt: mission.supervisor_prompt,
     transcript: body.transcript ?? "",
     annotationSummary,
     previousInstruction,
+    recentTurns: mission.turns.map((turn) => ({
+      instruction: turn.instruction,
+      transcript: turn.transcript,
+    })),
+    keyframeDataUrl: body.keyframe,
   });
 
   const instruction = await translateText({
-    text: groq.output.instruction_en,
+    text: openrouter.output.instruction_en,
     targetLanguage: mission.language,
   });
   const safetyNote = await translateText({
-    text: groq.output.safety_note_en,
+    text: openrouter.output.safety_note_en,
     targetLanguage: mission.language,
   });
 
   const translatedFocusTargets = await Promise.all(
-    groq.output.focus_targets.map((target) =>
+    openrouter.output.focus_targets.map((target) =>
       translateText({ text: target, targetLanguage: mission.language }),
     ),
   );
@@ -96,7 +101,7 @@ export async function POST(req: Request) {
     safety_note: safetyNote,
     focus_targets: translatedFocusTargets,
     language: mission.language,
-    model: groq.model,
+    model: openrouter.model,
   };
 
   mission.turns.push({
