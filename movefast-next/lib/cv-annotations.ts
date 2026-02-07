@@ -183,8 +183,8 @@ export function drawAnnotations(
   labels?: string[],
 ) {
   overlay.clearRect(0, 0, width, height);
-  overlay.lineWidth = 3;
-  overlay.font = "13px sans-serif";
+  overlay.lineWidth = 3.5;
+  overlay.font = "700 13px sans-serif";
 
   boxes.forEach((box, idx) => {
     const [x, y, w, h] = box.bbox;
@@ -193,9 +193,9 @@ export function drawAnnotations(
     const rw = w * width;
     const rh = h * height;
 
-    const color = idx % 2 === 0 ? "#10b981" : "#f59e0b";
+    const color = idx % 2 === 0 ? "#06b6d4" : "#f97316";
     overlay.strokeStyle = color;
-    overlay.fillStyle = `${color}22`;
+    overlay.fillStyle = `${color}20`;
 
     overlay.fillRect(rx, ry, rw, rh);
     overlay.strokeRect(rx, ry, rw, rh);
@@ -214,8 +214,9 @@ export function drawAnnotations(
     const text = `${label} (${box.confidence.toFixed(2)})`;
     const textWidth = overlay.measureText(text).width;
 
-    overlay.fillRect(rx, Math.max(0, ry - 22), textWidth + 10, 18);
+    overlay.fillStyle = "rgba(2, 6, 23, 0.85)";
+    overlay.fillRect(rx, Math.max(0, ry - 24), textWidth + 12, 20);
     overlay.fillStyle = "#ffffff";
-    overlay.fillText(text, rx + 4, Math.max(12, ry - 9));
+    overlay.fillText(text, rx + 6, Math.max(13, ry - 10));
   });
 }
