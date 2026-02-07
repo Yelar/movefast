@@ -12,7 +12,12 @@ function summarizeAnnotations(boxes: AnnotationBox[]): string {
   const top = [...boxes]
     .sort((a, b) => b.score - a.score)
     .slice(0, 3)
-    .map((b, idx) => `#${idx + 1} ${b.label} score=${b.score.toFixed(1)} conf=${b.confidence.toFixed(2)}`)
+    .map((b, idx) => {
+      const [x, y, w, h] = b.bbox;
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      return `#${idx + 1} ${b.label} center=(${cx.toFixed(2)},${cy.toFixed(2)}) size=${(w * h).toFixed(3)} score=${b.score.toFixed(1)} conf=${b.confidence.toFixed(2)}`;
+    })
     .join("; ");
 
   return `${boxes.length} regions highlighted. ${top}`;

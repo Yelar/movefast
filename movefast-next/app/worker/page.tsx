@@ -50,16 +50,10 @@ export default function WorkerPage() {
   const audioStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
-  const [missionId] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    const fromUrl = new URLSearchParams(window.location.search).get("mission_id");
-    return fromUrl || getActiveMissionId();
-  });
-
-  const [mission, setMission] = useState<MissionSession | null>(() => {
-    if (!missionId || typeof window === "undefined") return null;
-    return getMissionLocal(missionId);
-  });
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [missionId, setMissionId] = useState<string | null>(null);
+  const [mission, setMission] = useState<MissionSession | null>(null);
+  const [manualMissionId, setManualMissionId] = useState("");
 
   const [annotations, setAnnotations] = useState<AnnotationBox[]>([]);
   const [step, setStep] = useState<WalkthroughStepResponse | null>(null);
@@ -74,9 +68,23 @@ export default function WorkerPage() {
   const [latestKeyframe, setLatestKeyframe] = useState<string>("");
   const [finalSummary, setFinalSummary] = useState("");
   const [autoSpeak, setAutoSpeak] = useState(true);
+  const audioOutputRef = useRef<HTMLAudioElement | null>(null);
+  const activeAudioUrlRef = useRef<string | null>(null);
+  const lastSpokenTextRef = useRef("");
 
   const lang = mission?.language ?? "en";
   const dir = useMemo(() => (isRtlLanguage(lang) ? "rtl" : "ltr"), [lang]);
+
+  useEffect(() => {
+    setIsHydrated(true);
+    const fromUrl = new URLSearchParams(window.location.search).get("mission_id");
+    const resolvedMissionId = fromUrl || getActiveMissionId();
+    setMissionId(resolvedMissionId);
+    if (resolvedMissionId) {
+      const localMission = getMissionLocal(resolvedMissionId);
+      if (localMission) setMission(localMission);
+    }
+  }, []);
 
   useEffect(() => {
     if (!missionId) return;
@@ -96,6 +104,14 @@ export default function WorkerPage() {
       stopWalkthrough();
       stopCameraStream();
       stopRecorderStream();
+      if (audioOutputRef.current) {
+        audioOutputRef.current.pause();
+        audioOutputRef.current = null;
+      }
+      if (activeAudioUrlRef.current) {
+        URL.revokeObjectURL(activeAudioUrlRef.current);
+        activeAudioUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -164,6 +180,20 @@ export default function WorkerPage() {
       video.setAttribute("playsinline", "true");
       video.setAttribute("webkit-playsinline", "true");
 
+      if (video.readyState < 2) {
+        await new Promise<void>((resolve) => {
+          const onLoadedMetadata = () => {
+            video.removeEventListener("loadedmetadata", onLoadedMetadata);
+            resolve();
+          };
+          video.addEventListener("loadedmetadata", onLoadedMetadata);
+          window.setTimeout(() => {
+            video.removeEventListener("loadedmetadata", onLoadedMetadata);
+            resolve();
+          }, 1500);
+        });
+      }
+
       await video.play();
       setIsCameraReady(true);
       setCameraHint("");
@@ -213,7 +243,10 @@ export default function WorkerPage() {
     }
   }
 
-  async function playTts(text: string) {
+  async function playTts(text: string, force = false) {
+    if (!force && text === lastSpokenTextRef.current) return;
+    lastSpokenTextRef.current = text;
+
     const res = await fetch("/api/uplift/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -228,9 +261,26 @@ export default function WorkerPage() {
 
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
+
+    if (audioOutputRef.current) {
+      audioOutputRef.current.pause();
+      audioOutputRef.current = null;
+    }
+    if (activeAudioUrlRef.current) {
+      URL.revokeObjectURL(activeAudioUrlRef.current);
+      activeAudioUrlRef.current = null;
+    }
+
     const audio = new Audio(url);
+    audioOutputRef.current = audio;
+    activeAudioUrlRef.current = url;
+    audio.onended = () => {
+      if (activeAudioUrlRef.current) {
+        URL.revokeObjectURL(activeAudioUrlRef.current);
+        activeAudioUrlRef.current = null;
+      }
+    };
     await audio.play().catch(() => undefined);
-    audio.onended = () => URL.revokeObjectURL(url);
   }
 
   async function requestStep() {
@@ -263,7 +313,8 @@ export default function WorkerPage() {
       setStatus(`AI step generated (${payload.step.model}).`);
 
       if (autoSpeak) {
-        await playTts(`${payload.step.instruction}. ${payload.step.safety_note}`);
+        const speech = `${payload.step.instruction}. ${payload.step.safety_note}`;
+        await playTts(speech);
       }
     } finally {
       setBusyStep(false);
@@ -303,7 +354,23 @@ export default function WorkerPage() {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         audioStreamRef.current = stream;
 
-        const recorder = new MediaRecorder(stream, { mimeType: "audio/webm" });
+        if (typeof MediaRecorder === "undefined") {
+          setStatus("Voice recording is not supported on this mobile browser.");
+          stopRecorderStream();
+          return;
+        }
+
+        const mimeCandidates = [
+          "audio/webm;codecs=opus",
+          "audio/webm",
+          "audio/mp4",
+          "audio/mpeg",
+        ];
+        const supportedMime = mimeCandidates.find((item) => MediaRecorder.isTypeSupported(item));
+
+        const recorder = supportedMime
+          ? new MediaRecorder(stream, { mimeType: supportedMime })
+          : new MediaRecorder(stream);
         mediaRecorderRef.current = recorder;
         audioChunksRef.current = [];
 
@@ -312,9 +379,15 @@ export default function WorkerPage() {
         };
 
         recorder.onstop = async () => {
-          const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+          const blobType = supportedMime ?? "audio/webm";
+          const blob = new Blob(audioChunksRef.current, { type: blobType });
           const form = new FormData();
-          form.append("audio", blob, "worker_audio.webm");
+          const ext = blobType.includes("mp4")
+            ? "mp4"
+            : blobType.includes("mpeg")
+              ? "mp3"
+              : "webm";
+          form.append("audio", blob, `worker_audio.${ext}`);
           form.append("language", lang);
 
           const res = await fetch("/api/uplift/stt", {
@@ -370,7 +443,30 @@ export default function WorkerPage() {
     setMission(payload.mission);
     setFinalSummary(payload.summary);
     saveMissionLocal(payload.mission);
-    await playTts(payload.summary);
+    await playTts(payload.summary, true);
+  }
+
+  function loadMissionFromManualId() {
+    const normalized = manualMissionId.trim();
+    if (!normalized) return;
+    setMissionId(normalized);
+    const localMission = getMissionLocal(normalized);
+    if (localMission) {
+      setMission(localMission);
+    } else {
+      setMission(null);
+      setStatus("Mission ID set. Fetching from server...");
+    }
+  }
+
+  if (!isHydrated) {
+    return (
+      <main className="mx-auto min-h-screen w-full max-w-2xl px-4 py-8 sm:px-6">
+        <section className="card space-y-4 p-6 text-sm">
+          <p>Loading worker page...</p>
+        </section>
+      </main>
+    );
   }
 
   if (!mission) {
@@ -378,6 +474,26 @@ export default function WorkerPage() {
       <main className="mx-auto min-h-screen w-full max-w-2xl px-4 py-8 sm:px-6">
         <section className="card space-y-4 p-6 text-sm">
           <p>No mission loaded. Create one in Supervisor first.</p>
+          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <p className="text-xs text-slate-600">
+              If you opened this from your phone, paste mission id manually:
+            </p>
+            <div className="flex gap-2">
+              <input
+                value={manualMissionId}
+                onChange={(e) => setManualMissionId(e.target.value)}
+                placeholder="mission_xxx"
+                className="w-full rounded-md border border-slate-300 px-2 py-1 text-xs"
+              />
+              <button
+                type="button"
+                onClick={loadMissionFromManualId}
+                className="rounded-md bg-indigo-600 px-3 py-1 text-xs font-semibold text-white"
+              >
+                Load
+              </button>
+            </div>
+          </div>
           <div className="flex gap-2">
             <Link href="/" className="rounded-lg bg-slate-100 px-3 py-2 font-semibold text-slate-700">
               Home
