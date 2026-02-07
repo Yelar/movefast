@@ -1,401 +1,444 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import GuardrailsPanel from "@/components/GuardrailsPanel";
-import NavLinks from "@/components/NavLinks";
-import { DEMO_SCENARIOS, DemoScenario } from "@/lib/constants";
-import { loadActiveSessionId, loadSessionLocal, saveSessionLocal } from "@/lib/client-storage";
-import { isRtl, t } from "@/lib/i18n";
-import { GuidanceResponse, Session, VisionAnalysis } from "@/lib/types";
-import { normalizeVoiceCommand, listen, speak } from "@/lib/voice-adapter";
-import { makeId, nowIso } from "@/lib/utils";
-
-const SCENARIO_KEY = "field_guidance_scenario";
+import { detectSalientRegions, drawAnnotations } from "@/lib/cv-annotations";
+import {
+  getActiveMissionId,
+  getMissionLocal,
+  saveMissionLocal,
+} from "@/lib/mission-client-storage";
+import {
+  AnnotationBox,
+  MissionSession,
+  WalkthroughStepResponse,
+} from "@/lib/mission-types";
+import { isRtlLanguage, tr } from "@/lib/multilang";
 
 export default function WorkerPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [sessionParam] = useState<string | null>(() =>
-    typeof window === "undefined"
-      ? null
-      : new URLSearchParams(window.location.search).get("session_id"),
-  );
+  const overlayRef = useRef<HTMLCanvasElement | null>(null);
+  const analysisRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const loopRef = useRef<number | null>(null);
+  const stepLoopRef = useRef<number | null>(null);
+  const frameCounterRef = useRef(0);
 
-  const [session, setSession] = useState<Session | null>(null);
-  const [analysis, setAnalysis] = useState<VisionAnalysis | null>(null);
-  const [guidance, setGuidance] = useState<GuidanceResponse | null>(null);
-  const [scenario, setScenario] = useState<DemoScenario>(() => {
-    if (typeof window === "undefined") return "water_meter_good";
-    const storedScenario = localStorage.getItem(SCENARIO_KEY) as DemoScenario | null;
-    return storedScenario && DEMO_SCENARIOS.includes(storedScenario)
-      ? storedScenario
-      : "water_meter_good";
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  const [missionId] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const fromUrl = new URLSearchParams(window.location.search).get("mission_id");
+    return fromUrl || getActiveMissionId();
   });
-  const [capturedFrame, setCapturedFrame] = useState<string>("");
-  const [cameraReady, setCameraReady] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [voiceBusy, setVoiceBusy] = useState(false);
 
-  const lang = session?.language ?? "en";
-  const dir = useMemo(() => (isRtl(lang) ? "rtl" : "ltr"), [lang]);
+  const [mission, setMission] = useState<MissionSession | null>(() => {
+    if (!missionId || typeof window === "undefined") return null;
+    return getMissionLocal(missionId);
+  });
+
+  const [annotations, setAnnotations] = useState<AnnotationBox[]>([]);
+  const [step, setStep] = useState<WalkthroughStepResponse | null>(null);
+  const [latestTranscript, setLatestTranscript] = useState("");
+  const [transcripts, setTranscripts] = useState<string[]>([]);
+  const [isCameraReady, setIsCameraReady] = useState(false);
+  const [isRunning, setIsRunning] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [busyStep, setBusyStep] = useState(false);
+  const [status, setStatus] = useState("");
+  const [latestKeyframe, setLatestKeyframe] = useState<string>("");
+  const [finalSummary, setFinalSummary] = useState("");
+  const [autoSpeak, setAutoSpeak] = useState(true);
+
+  const lang = mission?.language ?? "en";
+  const dir = useMemo(() => (isRtlLanguage(lang) ? "rtl" : "ltr"), [lang]);
 
   useEffect(() => {
-    const sessionId = sessionParam || loadActiveSessionId();
-    if (!sessionId) return;
+    if (!missionId) return;
 
-    const local = loadSessionLocal(sessionId);
-    if (local) setSession(local);
-
-    fetch(`/api/session/${sessionId}`)
+    fetch(`/api/mission/${missionId}`)
       .then((res) => res.json())
-      .then((payload: { session?: Session }) => {
-        if (!payload.session) return;
-        const merged = {
-          ...payload.session,
-          evidence: local?.evidence ?? payload.session.evidence,
-          logs: local?.logs ?? payload.session.logs,
-        };
-        setSession(merged);
-        saveSessionLocal(merged);
+      .then((payload: { mission?: MissionSession }) => {
+        if (!payload.mission) return;
+        setMission(payload.mission);
+        saveMissionLocal(payload.mission);
       })
       .catch(() => undefined);
-  }, [sessionParam]);
+  }, [missionId]);
 
   useEffect(() => {
-    const videoElement = videoRef.current;
     return () => {
-      const stream = videoElement?.srcObject as MediaStream | null;
-      stream?.getTracks().forEach((track) => track.stop());
+      stopWalkthrough();
+      stopCameraStream();
+      stopRecorderStream();
     };
   }, []);
 
-  function persist(next: Session) {
-    setSession(next);
-    saveSessionLocal(next);
+  function stopCameraStream() {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setIsCameraReady(false);
+  }
+
+  function stopRecorderStream() {
+    audioStreamRef.current?.getTracks().forEach((track) => track.stop());
+    audioStreamRef.current = null;
   }
 
   async function startCamera() {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: "environment" },
-      },
-      audio: false,
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+
+      if (!videoRef.current) return;
+      streamRef.current = stream;
+      videoRef.current.srcObject = stream;
+      await videoRef.current.play();
+      setIsCameraReady(true);
+      setStatus("Camera started.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Camera start failed");
+    }
+  }
+
+  function runCvTick() {
+    const video = videoRef.current;
+    const analysisCanvas = analysisRef.current;
+    const overlayCanvas = overlayRef.current;
+    if (!video || !analysisCanvas || !overlayCanvas) return;
+    if (!video.videoWidth || !video.videoHeight) return;
+
+    const ow = video.videoWidth;
+    const oh = video.videoHeight;
+
+    overlayCanvas.width = ow;
+    overlayCanvas.height = oh;
+
+    const aw = 320;
+    const ah = Math.round((oh / ow) * aw);
+    analysisCanvas.width = aw;
+    analysisCanvas.height = ah;
+
+    const analysisCtx = analysisCanvas.getContext("2d");
+    const overlayCtx = overlayCanvas.getContext("2d");
+    if (!analysisCtx || !overlayCtx) return;
+
+    analysisCtx.drawImage(video, 0, 0, aw, ah);
+    const boxes = detectSalientRegions(analysisCtx, aw, ah);
+
+    setAnnotations(boxes);
+    drawAnnotations(overlayCtx, ow, oh, boxes, step?.focus_targets);
+
+    frameCounterRef.current += 1;
+    if (frameCounterRef.current % 8 === 0) {
+      const frame = analysisCanvas.toDataURL("image/jpeg", 0.6);
+      setLatestKeyframe(frame);
+    }
+  }
+
+  async function playTts(text: string) {
+    const res = await fetch("/api/uplift/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, language: lang }),
     });
 
-    if (!videoRef.current) return;
-    videoRef.current.srcObject = stream;
-    await videoRef.current.play();
-    setCameraReady(true);
-  }
-
-  function captureStill() {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    if (!video || !canvas || !video.videoWidth || !video.videoHeight) return;
-
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const frame = canvas.toDataURL("image/jpeg", 0.85);
-    setCapturedFrame(frame);
-  }
-
-  async function analyzeAndGuide(action: "next" | "repeat" | "confirm" | "retake") {
-    if (!session) return;
-    setLoading(true);
-    try {
-      localStorage.setItem(SCENARIO_KEY, scenario);
-      const visionRes = await fetch("/api/vision/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scenario, mode: "mock" }),
-      });
-      const visionPayload = (await visionRes.json()) as { analysis: VisionAnalysis };
-      setAnalysis(visionPayload.analysis);
-
-      await fetch("/api/sop/select", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session_id: session.session_id,
-          asset_type: visionPayload.analysis.asset_type,
-        }),
-      });
-
-      const guideRes = await fetch("/api/guidance/next", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session_id: session.session_id,
-          latest_analysis: visionPayload.analysis,
-          user_action: action,
-        }),
-      });
-
-      const guidePayload = (await guideRes.json()) as {
-        guidance: GuidanceResponse;
-        session: Session;
-      };
-
-      const mergedSession = {
-        ...guidePayload.session,
-        evidence: session.evidence,
-        logs: [...session.logs, ...guidePayload.session.logs.slice(session.logs.length)],
-      };
-
-      persist(mergedSession);
-      setGuidance(guidePayload.guidance);
-    } finally {
-      setLoading(false);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      setStatus(err.error ?? "TTS failed");
+      return;
     }
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    await audio.play().catch(() => undefined);
+    audio.onended = () => URL.revokeObjectURL(url);
   }
 
-  function addEvidence() {
-    if (!session || !capturedFrame) return;
-    const stepId = guidance?.step.step_id ?? session.current_step_id ?? "unknown_step";
-    const labels = [
-      ...(analysis?.components.filter((c) => c.present).map((c) => c.label) ?? []),
-      ...(analysis?.kit_items.filter((k) => k.present).map((k) => k.label) ?? []),
-    ];
+  async function requestStep() {
+    if (!mission || busyStep) return;
+    setBusyStep(true);
 
-    const next: Session = {
-      ...session,
-      evidence: [
-        ...session.evidence,
-        {
-          evidence_id: makeId("evidence"),
-          step_id: stepId,
-          type: "photo",
-          data_url: capturedFrame,
-          labels,
-          captured_at: nowIso(),
-        },
-      ],
-      logs: [
-        ...session.logs,
-        {
-          event_id: makeId("log"),
-          type: "EVIDENCE_CAPTURED",
-          ts: nowIso(),
-          message: {
-            ar: "تم حفظ صورة الدليل محلياً",
-            en: "Evidence photo saved locally",
-          },
-          payload: { step_id: stepId, labels },
-        },
-      ],
-    };
-
-    persist(next);
-  }
-
-  async function handleVoiceCommand() {
-    if (!session) return;
-    setVoiceBusy(true);
     try {
-      const heard = await listen(lang);
-      const command = normalizeVoiceCommand(heard.text, lang);
-      if (command) {
-        await analyzeAndGuide(command);
+      const res = await fetch("/api/walkthrough/step", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mission_id: mission.mission_id,
+          transcript: latestTranscript,
+          annotations,
+          keyframe: latestKeyframe,
+        }),
+      });
+
+      const payload = (await res.json()) as {
+        step?: WalkthroughStepResponse;
+        error?: string;
+      };
+
+      if (!payload.step) {
+        setStatus(payload.error ?? "Step generation failed");
+        return;
+      }
+
+      setStep(payload.step);
+      setStatus(`AI step generated (${payload.step.model}).`);
+
+      if (autoSpeak) {
+        await playTts(`${payload.step.instruction}. ${payload.step.safety_note}`);
       }
     } finally {
-      setVoiceBusy(false);
+      setBusyStep(false);
     }
   }
 
-  async function speakCurrentStep() {
-    if (!guidance) return;
-    await speak(`${guidance.step.title}. ${guidance.step.instructions}`, lang);
+  function startWalkthrough() {
+    if (!isCameraReady || !mission) return;
+    if (loopRef.current) window.clearInterval(loopRef.current);
+    if (stepLoopRef.current) window.clearInterval(stepLoopRef.current);
+
+    runCvTick();
+    requestStep();
+
+    loopRef.current = window.setInterval(runCvTick, 350);
+    stepLoopRef.current = window.setInterval(requestStep, 5000);
+
+    setIsRunning(true);
+    setStatus("Walkthrough started.");
   }
 
-  if (!session) {
+  function stopWalkthrough() {
+    if (loopRef.current) {
+      window.clearInterval(loopRef.current);
+      loopRef.current = null;
+    }
+    if (stepLoopRef.current) {
+      window.clearInterval(stepLoopRef.current);
+      stepLoopRef.current = null;
+    }
+    setIsRunning(false);
+  }
+
+  async function toggleRecording() {
+    if (!isRecording) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        audioStreamRef.current = stream;
+
+        const recorder = new MediaRecorder(stream, { mimeType: "audio/webm" });
+        mediaRecorderRef.current = recorder;
+        audioChunksRef.current = [];
+
+        recorder.ondataavailable = (event) => {
+          if (event.data.size > 0) audioChunksRef.current.push(event.data);
+        };
+
+        recorder.onstop = async () => {
+          const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+          const form = new FormData();
+          form.append("audio", blob, "worker_audio.webm");
+          form.append("language", lang);
+
+          const res = await fetch("/api/uplift/stt", {
+            method: "POST",
+            body: form,
+          });
+
+          const payload = (await res.json()) as { transcript?: string; error?: string };
+          if (payload.transcript) {
+            setLatestTranscript(payload.transcript);
+            setTranscripts((prev) => [payload.transcript as string, ...prev].slice(0, 6));
+            setStatus("Voice transcribed with Uplift.");
+          } else {
+            setStatus(payload.error ?? "STT failed");
+          }
+
+          stopRecorderStream();
+        };
+
+        recorder.start();
+        setIsRecording(true);
+        setStatus("Recording voice...");
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : "Unable to start recording");
+      }
+      return;
+    }
+
+    mediaRecorderRef.current?.stop();
+    setIsRecording(false);
+  }
+
+  async function finalizeMission() {
+    if (!mission) return;
+
+    const res = await fetch("/api/walkthrough/finalize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mission_id: mission.mission_id }),
+    });
+
+    const payload = (await res.json()) as {
+      summary?: string;
+      mission?: MissionSession;
+      error?: string;
+    };
+
+    if (!payload.summary || !payload.mission) {
+      setStatus(payload.error ?? "Finalize failed");
+      return;
+    }
+
+    setMission(payload.mission);
+    setFinalSummary(payload.summary);
+    saveMissionLocal(payload.mission);
+    await playTts(payload.summary);
+  }
+
+  if (!mission) {
     return (
-      <main className="mx-auto max-w-2xl px-4 py-8">
-        <div className="card p-6 text-sm text-slate-700">
-          <p>No active session found.</p>
-          <Link href="/" className="mt-3 inline-block rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white">
-            Go Home
-          </Link>
-        </div>
+      <main className="mx-auto min-h-screen w-full max-w-2xl px-4 py-8 sm:px-6">
+        <section className="card space-y-4 p-6 text-sm">
+          <p>No mission loaded. Create one in Supervisor first.</p>
+          <div className="flex gap-2">
+            <Link href="/" className="rounded-lg bg-slate-100 px-3 py-2 font-semibold text-slate-700">
+              Home
+            </Link>
+            <Link href="/supervisor" className="rounded-lg bg-emerald-600 px-3 py-2 font-semibold text-white">
+              Supervisor Setup
+            </Link>
+          </div>
+        </section>
       </main>
     );
   }
 
   return (
-    <main dir={dir} className={`mx-auto w-full max-w-4xl space-y-4 px-4 py-5 sm:px-6 ${lang === "ar" ? "font-ar" : ""}`}>
+    <main dir={dir} className={`mx-auto min-h-screen w-full max-w-5xl space-y-4 px-4 py-6 sm:px-6 ${isRtlLanguage(lang) ? "font-ar" : ""}`}>
       <section className="card space-y-4 p-4 sm:p-6">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h1 className="text-xl font-bold text-slate-900">{t("worker_flow", lang)}</h1>
-            <p className="text-xs text-slate-600">Session: {session.session_id}</p>
+            <h1 className="text-xl font-bold text-slate-900">{tr("app_name", lang)}</h1>
+            <p className="text-xs text-slate-600">Mission: {mission.mission_id}</p>
           </div>
-          <NavLinks lang={lang} />
+          <div className="flex gap-2 text-sm">
+            <Link href="/" className="rounded-lg bg-slate-100 px-3 py-2 font-medium text-slate-700">
+              Home
+            </Link>
+            <Link href="/supervisor" className="rounded-lg bg-emerald-600 px-3 py-2 font-medium text-white">
+              Supervisor
+            </Link>
+          </div>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="card overflow-hidden p-2">
-            <video ref={videoRef} className="aspect-[4/3] w-full rounded-lg bg-slate-900 object-cover" playsInline muted />
-            <canvas ref={canvasRef} className="hidden" />
-            <div className="mt-2 grid grid-cols-2 gap-2">
+        <section className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
+          <p className="font-semibold text-slate-800">Supervisor Objective</p>
+          <p className="mt-1 text-slate-700">{mission.supervisor_prompt}</p>
+        </section>
+
+        <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
+          <div className="relative overflow-hidden rounded-xl border border-slate-300 bg-slate-900">
+            <video ref={videoRef} className="aspect-[4/3] w-full object-cover" playsInline muted />
+            <canvas ref={overlayRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+            <canvas ref={analysisRef} className="hidden" />
+          </div>
+
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2 text-sm">
               <button
                 type="button"
                 onClick={startCamera}
-                className="rounded-lg bg-slate-800 px-3 py-2 text-sm font-semibold text-white"
+                className="rounded-lg bg-slate-800 px-3 py-2 font-semibold text-white"
               >
-                {cameraReady ? "Camera On" : "Start Camera"}
+                {tr("start_camera", lang)}
               </button>
               <button
                 type="button"
-                onClick={captureStill}
-                className="rounded-lg bg-cyan-700 px-3 py-2 text-sm font-semibold text-white"
-              >
-                {t("capture_frame", lang)}
-              </button>
-            </div>
-          </div>
-
-          <div className="card p-3">
-            <label className="text-xs font-semibold text-slate-600">{t("scenario", lang)}</label>
-            <select
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-              value={scenario}
-              onChange={(e) => setScenario(e.target.value as DemoScenario)}
-            >
-              {DEMO_SCENARIOS.map((entry) => (
-                <option key={entry} value={entry}>
-                  {entry}
-                </option>
-              ))}
-            </select>
-
-            <div className="mt-3 grid grid-cols-2 gap-2 text-sm">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => analyzeAndGuide("next")}
+                onClick={isRunning ? stopWalkthrough : startWalkthrough}
+                disabled={!isCameraReady}
                 className="rounded-lg bg-indigo-600 px-3 py-2 font-semibold text-white disabled:opacity-60"
               >
-                {t("next", lang)}
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => analyzeAndGuide("repeat")}
-                className="rounded-lg bg-slate-600 px-3 py-2 font-semibold text-white disabled:opacity-60"
-              >
-                {t("repeat", lang)}
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => analyzeAndGuide("confirm")}
-                className="rounded-lg bg-emerald-600 px-3 py-2 font-semibold text-white disabled:opacity-60"
-              >
-                {t("done", lang)}
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => analyzeAndGuide("retake")}
-                className="rounded-lg bg-amber-600 px-3 py-2 font-semibold text-white disabled:opacity-60"
-              >
-                {t("retake", lang)}
+                {isRunning ? tr("stop_walkthrough", lang) : tr("start_walkthrough", lang)}
               </button>
             </div>
 
-            <div className="mt-3 grid grid-cols-1 gap-2 text-sm">
+            <div className="grid grid-cols-2 gap-2 text-sm">
               <button
                 type="button"
-                onClick={handleVoiceCommand}
-                disabled={voiceBusy}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-800"
+                onClick={toggleRecording}
+                className={`rounded-lg px-3 py-2 font-semibold text-white ${
+                  isRecording ? "bg-rose-600" : "bg-teal-600"
+                }`}
               >
-                {voiceBusy ? "Listening..." : "Voice Command"}
+                {isRecording ? "Stop Recording" : tr("transcribe", lang)}
               </button>
               <button
                 type="button"
-                onClick={speakCurrentStep}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-800"
+                onClick={finalizeMission}
+                className="rounded-lg bg-emerald-600 px-3 py-2 font-semibold text-white"
               >
-                Speak Step
+                {tr("finalize", lang)}
               </button>
-              <button
-                type="button"
-                onClick={addEvidence}
-                disabled={!capturedFrame}
-                className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 font-semibold text-emerald-800 disabled:opacity-60"
-              >
-                Add Evidence Photo
-              </button>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-700">
+              <input type="checkbox" checked={autoSpeak} onChange={(e) => setAutoSpeak(e.target.checked)} />
+              Auto-speak instructions (Uplift TTS)
+            </label>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-3 text-sm">
+              <p className="font-semibold text-slate-800">Live AI Instruction</p>
+              <p className="mt-1 text-slate-700">{step?.instruction ?? "Waiting for first step..."}</p>
+              <p className="mt-2 text-xs text-amber-700">Safety: {step?.safety_note ?? "-"}</p>
+              <p className="mt-1 text-xs text-slate-500">Model: {step?.model ?? "-"}</p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs">
+              <p className="font-semibold text-slate-800">Focus Targets</p>
+              <ul className="mt-1 space-y-1 text-slate-700">
+                {(step?.focus_targets ?? []).map((target) => (
+                  <li key={target}>- {target}</li>
+                ))}
+              </ul>
             </div>
           </div>
         </div>
 
-        {capturedFrame ? (
-          <div className="card p-2">
-            <Image
-              src={capturedFrame}
-              alt="Captured evidence frame"
-              width={1200}
-              height={900}
-              className="h-auto w-full rounded-lg object-cover"
-              unoptimized
-            />
-          </div>
-        ) : null}
-
-        {guidance ? (
-          <section className="card space-y-3 p-4 text-sm">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900">{guidance.step.title}</h2>
-              {guidance.blocked ? (
-                <span className="rounded-full bg-red-100 px-2 py-1 text-xs font-semibold text-red-700">
-                  {t("blocked", lang)}
-                </span>
-              ) : null}
+        <div className="grid gap-3 lg:grid-cols-2">
+          <section className="rounded-xl border border-slate-200 bg-white p-3 text-xs">
+            <p className="font-semibold text-slate-800">Latest Transcript (Uplift STT)</p>
+            <p className="mt-1 text-slate-700">{latestTranscript || "No transcript yet."}</p>
+            <div className="mt-2 space-y-1">
+              {transcripts.map((item, idx) => (
+                <p key={`${idx}-${item.slice(0, 24)}`} className="rounded bg-slate-50 px-2 py-1 text-slate-600">
+                  {item}
+                </p>
+              ))}
             </div>
-            <p className="text-slate-700">{guidance.step.instructions}</p>
-            <p className="text-xs text-slate-600">Look for: {guidance.step.look_for}</p>
-            <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">{guidance.step.safety_notes}</p>
-            {guidance.block_reason ? (
-              <p className="rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-700">{guidance.block_reason}</p>
-            ) : null}
+          </section>
 
-            <div>
-              <h3 className="text-xs font-semibold text-slate-700">Kit Checklist</h3>
-              <div className="mt-1 grid gap-1 text-xs">
-                {guidance.kit_checklist.map((kit) => (
-                  <div key={`${kit.label}-${kit.required}`} className="flex items-center justify-between rounded-md border border-slate-200 px-2 py-1">
-                    <span>
-                      {kit.label}
-                      {kit.required ? " *" : ""}
-                    </span>
-                    <span className={kit.present ? "text-emerald-700" : "text-rose-700"}>
-                      {kit.present ? "present" : "missing"} ({kit.confidence.toFixed(2)})
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
+          <section className="rounded-xl border border-slate-200 bg-white p-3 text-xs">
+            <p className="font-semibold text-slate-800">Realtime CV Stats</p>
+            <p className="mt-1 text-slate-700">Detected regions: {annotations.length}</p>
+            <p className="text-slate-700">Camera ready: {isCameraReady ? "yes" : "no"}</p>
+            <p className="text-slate-700">Walkthrough active: {isRunning ? "yes" : "no"}</p>
+          </section>
+        </div>
+
+        {finalSummary ? (
+          <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm">
+            <p className="font-semibold text-emerald-900">Final Mission Summary</p>
+            <p className="mt-1 text-emerald-800">{finalSummary}</p>
           </section>
         ) : null}
 
-        {analysis ? (
-          <section className="card p-4 text-xs text-slate-700">
-            <p>
-              Asset: <strong>{analysis.asset_type}</strong> (conf {analysis.asset_confidence.toFixed(2)})
-            </p>
-            <p>Risk flags: {analysis.risk_flags.join(", ") || "none"}</p>
-            <p>Notes: {analysis.notes}</p>
-          </section>
-        ) : null}
-
-        <GuardrailsPanel lang={lang} />
+        <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">Status: {status || "idle"}</p>
       </section>
     </main>
   );
